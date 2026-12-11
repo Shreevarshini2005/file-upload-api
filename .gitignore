@@ -1,0 +1,31 @@
+
+# Virtual environment
+venv/
+.env
+.env.*
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Uploaded files
+uploads/*
+!uploads/.gitkeep
+
+# Test data
+test_data/
+
+# Database
+data/*.db
+*.sqlite3
+
+# Test files
+oversized.png
+
+# IDE
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
