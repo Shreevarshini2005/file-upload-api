@@ -4,11 +4,13 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
+from pydantic import BaseModel
 
 from database import init_db, save_file_record
 
 
 # Configuration
+
 MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "5"))
 MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 
@@ -22,7 +24,23 @@ ALLOWED_TYPES = {
 }
 
 
+# Response schemas
+
+class UploadData(BaseModel):
+    original_filename: str
+    stored_filename: str
+    file_size: int
+    content_type: str
+
+
+class UploadResponse(BaseModel):
+    success: bool
+    message: str
+    data: UploadData
+
+
 # Initialize application
+
 app = FastAPI(
     title="File Upload API",
     description="A file upload service with validation and SQLite storage.",
@@ -34,6 +52,7 @@ init_db()
 
 
 # Home endpoint
+
 @app.get("/")
 def home():
     return {
@@ -43,13 +62,31 @@ def home():
 
 
 # Health check endpoint
+
 @app.get("/health")
 def health_check():
     return {"status": "healthy"}
 
 
 # File upload endpoint
-@app.post("/upload")
+
+
+@app.post(
+    "/upload",
+    response_model=UploadResponse,
+    responses={
+        400: {
+            "description": "Invalid file type, MIME type, file signature or empty file."
+        },
+        413: {
+            "description": "Uploaded file exceeds the maximum allowed size of 5 MB."
+        },
+        500: {
+            "description": "Internal server error while saving the file."
+        }
+    }
+)
+
 async def upload_file(file: UploadFile = File(...)):
 
     file_path = None
@@ -113,17 +150,17 @@ async def upload_file(file: UploadFile = File(...)):
             expected_content_type
         )
 
-        # 9. Return success response
-        return {
-            "success": True,
-            "message": "File uploaded successfully",
-            "data": {
-                "original_filename": original_filename,
-                "stored_filename": stored_filename,
-                "file_size": len(content),
-                "content_type": expected_content_type
-            }
-        }
+        # 9. Return structured success response
+        return UploadResponse(
+            success=True,
+            message="File uploaded successfully",
+            data=UploadData(
+                original_filename=original_filename,
+                stored_filename=stored_filename,
+                file_size=len(content),
+                content_type=expected_content_type
+            )
+        )
 
     except HTTPException:
         raise
