@@ -1,16 +1,26 @@
 
 import os
 import uuid
+import logging
+
 from pathlib import Path
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from pydantic import BaseModel
 
-from database import init_db, save_file_record
+from database import (
+    init_db,
+    save_file_record,
+    STORAGE_BACKEND,
+    upload_file_to_storage,
+    delete_file_from_storage,
+)
 
+# Logging configuration
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 # Configuration
-
 MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "5"))
 MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 
@@ -25,7 +35,6 @@ ALLOWED_TYPES = {
 
 
 # Response schemas
-
 class UploadData(BaseModel):
     original_filename: str
     stored_filename: str
@@ -40,19 +49,19 @@ class UploadResponse(BaseModel):
 
 
 # Initialize application
-
 app = FastAPI(
     title="File Upload API",
-    description="A file upload service with validation and SQLite storage.",
+    description="A file upload service with validation and storage.",
     version="1.0.0"
 )
 
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+if STORAGE_BACKEND == "local":
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
 init_db()
 
 
 # Home endpoint
-
 @app.get("/")
 def home():
     return {
@@ -62,34 +71,32 @@ def home():
 
 
 # Health check endpoint
-
 @app.get("/health")
 def health_check():
     return {"status": "healthy"}
 
 
 # File upload endpoint
-
-
 @app.post(
     "/upload",
     response_model=UploadResponse,
     responses={
         400: {
-            "description": "Invalid file type, MIME type, file signature or empty file."
+            "description": "Invalid file type, MIME type, signature or empty file."
         },
         413: {
-            "description": "Uploaded file exceeds the maximum allowed size of 5 MB."
+            "description": "Uploaded file exceeds the maximum allowed size."
         },
         500: {
             "description": "Internal server error while saving the file."
         }
     }
 )
-
 async def upload_file(file: UploadFile = File(...)):
 
     file_path = None
+    remote_uploaded = False
+    stored_filename = None
 
     try:
         original_filename = file.filename or ""
@@ -137,17 +144,29 @@ async def upload_file(file: UploadFile = File(...)):
 
         # 6. Generate unique filename
         stored_filename = f"{uuid.uuid4().hex}{extension}"
-        file_path = UPLOAD_DIR / stored_filename
 
-        # 7. Save file locally
-        file_path.write_bytes(content)
+        # 7. Save file according to storage backend
+        if STORAGE_BACKEND == "supabase":
 
-        # 8. Save metadata in database
+            upload_file_to_storage(
+                stored_filename,
+                content,
+                expected_content_type
+            )
+
+            remote_uploaded = True
+
+        else:
+            file_path = UPLOAD_DIR / stored_filename
+            file_path.write_bytes(content)
+
+        # 8. Save file metadata
         save_file_record(
             original_filename,
             stored_filename,
             len(content),
-            expected_content_type
+            expected_content_type,
+            storage_path=stored_filename
         )
 
         # 9. Return structured success response
@@ -166,9 +185,20 @@ async def upload_file(file: UploadFile = File(...)):
         raise
 
     except Exception:
-        # Remove partially saved files if an error occurs
+        logger.exception("Unexpected error during file upload")
+
+        # Cleanup if metadata saving or storage fails
+        if remote_uploaded and stored_filename:
+            try:
+                delete_file_from_storage(stored_filename)
+            except Exception:
+                logger.exception("Failed to clean up Supabase file")
+
         if file_path is not None:
-            file_path.unlink(missing_ok=True)
+            try:
+                file_path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception("Failed to clean up local file")
 
         raise HTTPException(
             status_code=500,
